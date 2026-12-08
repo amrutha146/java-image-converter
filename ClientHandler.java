@@ -8,7 +8,15 @@ import java.io.IOException;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 
-/** Reads ICP requests from one connected client socket and sends image results back. */
+/**
+ * Reads ICP requests from one connected client socket and sends image results back.
+ *
+ * ImageServer creates one handler for each accepted connection and runs it on a
+ * worker thread. The handler owns that connection: it reads framed requests,
+ * validates fields before allocating the image buffer, calls ImageProcessor,
+ * and writes either a success response or a protocol error. The client and
+ * server use matching field order so each side can parse the TCP byte stream.
+ */
 public class ClientHandler
 implements Runnable {
     private final Socket socket;
@@ -46,10 +54,14 @@ implements Runnable {
                 byte by3 = dataInputStream.readByte();
                 int n2 = dataInputStream.readUnsignedByte();
                 int n3 = dataInputStream.readUnsignedShort();
+                // The filename is variable length, so the two-byte length tells
+                // the receiver exactly how many UTF-8 bytes belong to its name.
                 byte[] byArray = new byte[n3];
                 dataInputStream.readFully(byArray);
                 String string2 = new String(byArray, StandardCharsets.UTF_8);
                 int n4 = dataInputStream.readInt();
+                // Validate version, command, and size before allocating memory
+                // for the incoming image. This caps each payload at 10 MiB.
                 if (by != 1 || by2 != 1 && by2 != 2 && by2 != 3) {
                     ClientHandler.sendError(dataOutputStream, (byte)4, 0, "Unsupported version/command");
                     break;
@@ -70,8 +82,12 @@ implements Runnable {
                 }
                 long l = System.currentTimeMillis();
                 try {
+                    // Select the operation requested by the client. The processor
+                    // returns encoded bytes; it does not write them to disk.
                     byte[] byArray3 = by2 == 3 ? ImageProcessor.compressToSize(byArray2, string3, n5) : (by2 == 2 ? ImageProcessor.compress(byArray2, string3, n2) : ImageProcessor.convert(byArray2, string3, n2));
                     int n6 = (int)(System.currentTimeMillis() - l);
+                    // Success response: status, input size, output size, elapsed
+                    // processing time, followed by the output image bytes.
                     dataOutputStream.writeByte(0);
                     dataOutputStream.writeInt(n4);
                     dataOutputStream.writeInt(byArray3.length);

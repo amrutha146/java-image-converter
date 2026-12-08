@@ -9,10 +9,22 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 
-/** TCP client that sends ICP v1 requests to ImageServer and reads its replies. */
+/**
+ * TCP client that sends ICP v1 requests to ImageServer and reads its replies.
+ *
+ * The client starts the connection with {@link Socket}; the server is already
+ * listening when this constructor runs. Once connected, both programs use the
+ * socket's streams to exchange bytes. TCP preserves their order, while ICP v1
+ * gives those bytes meaning by defining a header and the length of each payload.
+ *
+ * This class keeps one connection open for its lifetime. Callers should use
+ * try-with-resources so {@link #close()} releases the socket after the request.
+ */
 public class ImageClient
 implements AutoCloseable {
+    // The Socket represents this client's connection to one server instance.
     private final Socket socket;
+    // Data streams encode protocol numbers in Java's big-endian wire format.
     private final DataInputStream in;
     private final DataOutputStream out;
 
@@ -27,26 +39,35 @@ implements AutoCloseable {
     }
 
     public Result convert(File file, byte by, int n) throws IOException {
+        // Convenience overload: load a local file, then use the byte-array API.
         return this.convert(file.getName(), Files.readAllBytes(file.toPath()), by, n);
     }
 
     public Result compress(String string, byte[] byArray, byte by, int n) throws IOException {
+        // Command 2 asks the server to compress using the requested quality.
         return this.send((byte)2, string, byArray, by, n, 0);
     }
 
     public Result compressToSize(String string, byte[] byArray, byte by, int n) throws IOException {
+        // Command 3 supplies a byte limit instead of a user-selected quality.
         return this.send((byte)3, string, byArray, by, 75, n);
     }
 
     public Result convert(String string, byte[] byArray, byte by, int n) throws IOException {
+        // Command 1 tells the server to re-encode the image in the target format.
         return this.send((byte)1, string, byArray, by, n, 0);
     }
 
     private Result send(byte by, String string, byte[] byArray, byte by2, int n, int n2) throws IOException {
-        // ICP v1 frames each request with a header, filename length, and image length.
+        // Build one ICP v1 request. Every field is written in the same order
+        // that ClientHandler reads it: magic, version, command, format, quality,
+        // filename length/name, and image length/image. The target byte count is
+        // appended only for the target-size command.
         byte[] byArray2 = string.getBytes(StandardCharsets.UTF_8);
         int n3 = 12 + byArray2.length + byArray.length + (by == 3 ? 4 : 0);
         long l = System.nanoTime();
+        // 0x494D is the ASCII marker "IM". It lets the receiver reject data
+        // that does not begin with a valid ICP request.
         this.out.writeShort(18765);
         this.out.writeByte(1);
         this.out.writeByte(by);
@@ -59,6 +80,8 @@ implements AutoCloseable {
         if (by == 3) {
             this.out.writeInt(n2);
         }
+        // BufferedOutputStream may hold bytes temporarily; flush sends the full
+        // request so the server can begin processing it immediately.
         this.out.flush();
         // Read the fixed response header, then read exactly the returned image
         // length (or a UTF error message) from the TCP input stream.
@@ -66,6 +89,9 @@ implements AutoCloseable {
         int n4 = this.in.readInt();
         int n5 = this.in.readInt();
         int n6 = this.in.readInt();
+        // The response header contains status, original size, result size, and
+        // server processing time. A success body is raw image data; an error
+        // body is a DataOutputStream.writeUTF message.
         if (by3 == 0) {
             byte[] byArray3 = new byte[n5];
             this.in.readFully(byArray3);
@@ -82,9 +108,12 @@ implements AutoCloseable {
         this.socket.close();
     }
 
+    /** Parsed response values returned to the caller after a request completes. */
     public static class Result {
+        // Status zero means success; other values identify server-side errors.
         public final byte status;
         public final byte cmd;
+        // Sizes describe the image payloads, not TCP/IP packet overhead.
         public final int originalSize;
         public final int newSize;
         public final int timeMs;

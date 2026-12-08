@@ -5,11 +5,19 @@ import java.net.Socket;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** TCP server that accepts ICP v1 clients and assigns each connection to a worker. */
+/**
+ * TCP server that accepts ICP v1 clients and assigns each connection to a worker.
+ *
+ * The ServerSocket is the listening endpoint bound to the selected local port.
+ * It is not used to exchange image bytes directly: accept() creates a separate
+ * connected Socket for each client. ClientHandler performs the request/response
+ * work on that connected socket while this main loop continues accepting clients.
+ */
 public class ImageServer {
     public static void main(String[] stringArray) throws IOException {
         // Allow an optional listening port; otherwise use the protocol default.
         int n = stringArray.length > 0 ? Integer.parseInt(stringArray[0]) : 5000;
+        // A fixed pool bounds the number of client handlers running at once.
         ExecutorService executorService = Executors.newFixedThreadPool(10);
         try {
             // ServerSocket listens for incoming TCP connections. accept() blocks
